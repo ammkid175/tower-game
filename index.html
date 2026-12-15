@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Башня</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0f1b2d;--panel:#16263d;--line:#26405f;--ink:#e8eef7;--brass:#e3b04b;--mute:#8aa0bd;--bad:#ef6a5b;--ok:#6fd3a0}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;overflow:hidden;touch-action:manipulation}
+canvas{display:block;width:100%;height:100%}
+#hud{position:fixed;top:0;left:0;right:0;padding:10px 12px;display:flex;justify-content:space-between;font-weight:600;pointer-events:none}
+#bar{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+button{font:inherit;color:var(--ink);background:var(--line);border:0;border-radius:10px;padding:10px 12px;cursor:pointer}
+button.sel{background:var(--brass);color:#1b1405}
+button:disabled{opacity:.4}
+#bar button{flex:1;padding:8px 4px;font-size:13px}
+#ov{position:fixed;inset:0;background:var(--bg);overflow:auto;padding:20px 16px 40px;display:none}
+#ov h1{margin:.2em 0;font-size:28px}
+.big{width:100%;margin:8px 0;padding:14px;font-size:17px;background:var(--brass);color:#1b1405;font-weight:700}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.card small{color:var(--mute);display:block}
+.lock{opacity:.5}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="h1"></span><span id="h2"></span></div>
+<div id="bar"></div>
+<div id="ov"></div>
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+try { tg?.disableVerticalSwipes(); } catch (e) {}
+
+/* ---------- Древо навыков ---------- */
+const SKILLS = [
+  {id:'dmg',  n:'Урон башни',        d:'+15% за уровень', max:10, c:10},
+  {id:'rate', n:'Скорострельность',  d:'+8% за уровень',  max:10, c:12, req:'dmg'},
+  {id:'rng',  n:'Дальность',         d:'+6% за уровень',  max:8,  c:15, req:'dmg'},
+  {id:'mdmg', n:'Урон мини-башен',   d:'+15% за уровень', max:10, c:18, req:'rate'},
+  {id:'frost',n:'Башня холода',      d:'Открывает мини-башню', max:1, c:60,  req:'rng'},
+  {id:'sniper',n:'Снайпер',          d:'Открывает мини-башню', max:1, c:120, req:'rng'},
+  {id:'cannon',n:'Пушка',            d:'Открывает мини-башню', max:1, c:80,  req:'mdmg'},
+  {id:'hp',   n:'Прочность',         d:'+20% здоровья',   max:10, c:10},
+  {id:'regen',n:'Ремонт',            d:'+1 здоровье/сек', max:8,  c:20, req:'hp'},
+  {id:'gold', n:'Стартовое золото',  d:'+25 золота',      max:10, c:10},
+  {id:'gain', n:'Добыча золота',     d:'+10% золота',     max:8,  c:25, req:'gold'},
+  {id:'pts',  n:'Очки за врагов',    d:'+10% очков',      max:10, c:20, req:'gold'},
+];
+const depth = s => s.req ? 1 + depth(SKILLS.find(x => x.id === s.req)) : 0;
+
+/* ---------- Сохранение (облако Telegram + localStorage) ---------- */
+let save = {pts: 0, best: 0, lv: {}};
+const lv = id => save.lv[id] || 0;
+function persist() {
+  const s = JSON.stringify(save);
+  try { localStorage.setItem('save', s); } catch (e) {}
+  try { tg?.CloudStorage?.setItem('save', s); } catch (e) {}
+}
+function load(cb) {
+  const local = () => { try { return JSON.parse(localStorage.getItem('save')); } catch (e) { return null; } };
+  if (tg?.CloudStorage && tg.isVersionAtLeast?.('6.9')) {
+    let done = false;
+    setTimeout(() => { if (!done) { done = true; cb(local()); } }, 1500);
+    tg.CloudStorage.getItem('save', (err, v) => {
+      if (done) return; done = true;
+      try { cb(JSON.parse(v)); } catch (e) { cb(local()); }
+    });
+  } else cb(local());
+}
+
+/* ---------- Данные игры ---------- */
+const ENEMY = {
+  n: {hp:20,  sp:38, dmg:5,  r:9,  col:'#ef6a5b', pts:1,  gold:3},
+  f: {hp:12,  sp:75, dmg:3,  r:7,  col:'#f2a65a', pts:1,  gold:3},
+  t: {hp:90,  sp:24, dmg:12, r:13, col:'#b07ad9', pts:3,  gold:8},
+  b: {hp:900, sp:18, dmg:40, r:26, col:'#d93b5a', pts:50, gold:80},
+};
+const MINI = {
+  gun:    {n:'Пулемёт', cost:40,  rng:110, dmg:6,  rate:2.5, col:'#6fd3a0'},
+  frost:  {n:'Холод',   cost:70,  rng:100, dmg:2,  rate:1,   col:'#7cc4ff', slow:true, need:'frost'},
+  cannon: {n:'Пушка',   cost:110, rng:120, dmg:25, rate:.6,  col:'#f2a65a', splash:45, need:'cannon'},
+  sniper: {n:'Снайпер', cost:140, rng:260, dmg:60, rate:.5,  col:'#e3b04b', need:'sniper'},
+};
+const TOWER_R = 26;
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, S, CX, CY, g = null, last = 0;
+function fit() {
+  const d = devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * d; cv.height = H * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  S = Math.min(W, H - 120) / 600;
+  CX = W / 2; CY = (H - 50) / 2 + 10;
+}
+addEventListener('resize', fit); fit();
+
+/* ---------- Игра ---------- */
+function newGame() {
+  const max = 100 * (1 + .2 * lv('hp'));
+  g = {max, hp: max, gold: 60 + 25 * lv('gold'), pts: 0, wave: 0, enemies: [], towers: [],
+       fx: [], q: [], wt: 0, wait: 1.5, cd: 0, over: false, build: null, aim: 0};
+  renderBar(); show(null);
+}
+function startWave() {
+  const w = ++g.wave, n = 4 + Math.floor(w * 1.8), hpS = Math.pow(1.13, w - 1);
+  g.q = []; g.wt = 0;
+  for (let i = 0; i < n; i++) {
+    let t = 'n';
+    if (w >= 3 && Math.random() < .25) t = 'f';
+    if (w >= 5 && Math.random() < .2) t = 't';
+    g.q.push({t, hpS, at: i * .7});
+  }
+  if (w % 10 === 0) g.q.push({t: 'b', hpS, at: n * .7 + 1});   // босс каждой 10-й волны
+}
+function spawn(o) {
+  const b = ENEMY[o.t], a = Math.random() * 6.283, R = Math.max(W, H) / S / 2 + 30;
+  const hp = b.hp * o.hpS;
+  g.enemies.push({t: o.t, x: Math.cos(a) * R, y: Math.sin(a) * R, hp, max: hp,
+                  sp: b.sp * (1 + g.wave * .01), slow: 0, hit: 0});
+}
+const mul = id => 1 + .15 * lv(id);
+function shoot(src, e, dmg, m) {
+  e.hp -= dmg;
+  if (m?.slow) e.slow = 2;
+  if (m?.splash) for (const o of g.enemies) if (o !== e && Math.hypot(o.x - e.x, o.y - e.y) < m.splash) o.hp -= dmg * .6;
+  g.fx.push({x1: src.x, y1: src.y, x2: e.x, y2: e.y, t: .1, col: m ? m.col : '#e3b04b'});
+}
+function nearest(x, y, r) {
+  let best = null, bd = r;
+  for (const e of g.enemies) { const d = Math.hypot(e.x - x, e.y - y); if (d < bd) { bd = d; best = e; } }
+  return best;
+}
+function update(dt) {
+  g.hp = Math.min(g.max, g.hp + lv('regen') * dt);
+  // волны
+  g.wt += dt;
+  while (g.q.length && g.q[0].at <= g.wt) spawn(g.q.shift());
+  if (!g.q.length && !g.enemies.length) { g.wait -= dt; if (g.wait <= 0) { startWave(); g.wait = 3; } }
+  // главная башня
+  g.cd -= dt;
+  const rng = 150 * (1 + .06 * lv('rng')), tgt = nearest(0, 0, rng);
+  if (tgt) {
+    g.aim = Math.atan2(tgt.y, tgt.x);
+    if (g.cd <= 0) { shoot({x: 0, y: 0}, tgt, 10 * mul('dmg'), null); g.cd = 1 / (1.5 * (1 + .08 * lv('rate'))); }
+  }
+  // мини-башни
+  for (const t of g.towers) {
+    t.cd -= dt;
+    const m = MINI[t.k], e = nearest(t.x, t.y, m.rng);
+    if (e && t.cd <= 0) { shoot(t, e, m.dmg * mul('mdmg'), m); t.cd = 1 / m.rate; }
+  }
+  // враги
+  for (const e of g.enemies) {
+    const b = ENEMY[e.t], d = Math.hypot(e.x, e.y);
+    e.slow = Math.max(0, e.slow - dt);
+    if (d > TOWER_R + b.r) {
+      const v = e.sp * (e.slow > 0 ? .5 : 1) * dt;
+      e.x -= e.x / d * v; e.y -= e.y / d * v;
+    } else { e.hit -= dt; if (e.hit <= 0) { g.hp -= b.dmg; e.hit = .8; } }
+  }
+  // смерть врагов
+  g.enemies = g.enemies.filter(e => {
+    if (e.hp > 0) return true;
+    const b = ENEMY[e.t];
+    g.gold += b.gold * (1 + .1 * lv('gain'));
+    g.pts += b.pts * (1 + .1 * lv('pts'));
+    return false;
+  });
+  g.fx = g.fx.filter(f => (f.t -= dt) > 0);
+  if (g.hp <= 0) gameOver();
+}
+function gameOver() {
+  g.over = true;
+  const earned = Math.floor(g.pts);
+  save.pts += earned; save.best = Math.max(save.best, g.wave); persist();
+  show(`<h1>Башня пала</h1>
+    <p>Дошёл до волны <b>${g.wave}</b>. Получено очков: <b>${earned}</b>.</p>
+    <button class="big" onclick="tree()">Древо навыков (${save.pts})</button>
+    <button class="big" style="background:var(--line);color:var(--ink)" onclick="newGame()">Играть снова</button>`);
+}
+
+/* ---------- Отрисовка ---------- */
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.save(); ctx.translate(CX, CY); ctx.scale(S, S);
+  ctx.strokeStyle = '#1d3350'; ctx.lineWidth = 1 / S;
+  for (const r of [80, 160, 240, 320]) { ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.283); ctx.stroke(); }
+  if (g) {
+    if (g.build) { ctx.strokeStyle = '#e3b04b55'; ctx.setLineDash([6, 6]);
+      for (const r of [45, 230]) { ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.283); ctx.stroke(); } ctx.setLineDash([]); }
+    for (const f of g.fx) { ctx.strokeStyle = f.col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(f.x1, f.y1); ctx.lineTo(f.x2, f.y2); ctx.stroke(); }
+    for (const t of g.towers) { ctx.fillStyle = MINI[t.k].col; ctx.beginPath(); ctx.arc(t.x, t.y, 10, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = '#0f1b2d'; ctx.lineWidth = 2; ctx.stroke(); }
+    for (const e of g.enemies) { const b = ENEMY[e.t];
+      ctx.fillStyle = e.slow > 0 ? '#7cc4ff' : b.col; ctx.beginPath(); ctx.arc(e.x, e.y, b.r, 0, 6.283); ctx.fill();
+      if (e.t === 'b' || e.t === 't') { ctx.fillStyle = '#0008'; ctx.fillRect(e.x - b.r, e.y - b.r - 7, b.r * 2, 4);
+        ctx.fillStyle = '#6fd3a0'; ctx.fillRect(e.x - b.r, e.y - b.r - 7, b.r * 2 * Math.max(0, e.hp / e.max), 4); } }
+  }
+  // главная башня
+  ctx.fillStyle = '#e3b04b'; ctx.beginPath(); ctx.arc(0, 0, TOWER_R, 0, 6.283); ctx.fill();
+  ctx.fillStyle = '#1b1405'; ctx.beginPath(); ctx.arc(0, 0, 13, 0, 6.283); ctx.fill();
+  ctx.save(); ctx.rotate(g ? g.aim : 0); ctx.fillStyle = '#e3b04b'; ctx.fillRect(0, -3.5, 30, 7); ctx.restore();
+  ctx.restore();
+  if (g) {
+    const w = Math.min(220, W - 40), x = (W - w) / 2, y = 38;
+    ctx.fillStyle = '#0008'; ctx.fillRect(x, y, w, 8);
+    ctx.fillStyle = g.hp / g.max > .3 ? '#6fd3a0' : '#ef6a5b'; ctx.fillRect(x, y, w * Math.max(0, g.hp / g.max), 8);
+    document.getElementById('h1').textContent = 'Волна ' + g.wave + (g.wave % 10 === 9 ? ' → босс' : '');
+    document.getElementById('h2').textContent = 'Золото ' + Math.floor(g.gold) + ' · Очки ' + Math.floor(g.pts);
+  }
+}
+function loop(ts) {
+  const dt = Math.min(.05, (ts - last) / 1000 || 0); last = ts;
+  if (g && !g.over && document.getElementById('ov').style.display !== 'block') update(dt);
+  draw(); requestAnimationFrame(loop);
+}
+
+/* ---------- Постройка мини-башен ---------- */
+function renderBar() {
+  const bar = document.getElementById('bar'); bar.innerHTML = '';
+  for (const k in MINI) {
+    const m = MINI[k]; if (m.need && !lv(m.need)) continue;
+    const b = document.createElement('button');
+    b.textContent = m.n + ' ' + m.cost;
+    b.className = g && g.build === k ? 'sel' : '';
+    b.onclick = () => { g.build = g.build === k ? null : k; renderBar(); };
+    bar.appendChild(b);
+  }
+}
+cv.addEventListener('pointerdown', ev => {
+  if (!g || g.over || !g.build) return;
+  const x = (ev.clientX - CX) / S, y = (ev.clientY - CY) / S, d = Math.hypot(x, y), m = MINI[g.build];
+  if (d < 45 || d > 230 || g.gold < m.cost) return;
+  if (g.towers.some(t => Math.hypot(t.x - x, t.y - y) < 24)) return;
+  g.gold -= m.cost; g.towers.push({k: g.build, x, y, cd: 0});
+  tg?.HapticFeedback?.impactOccurred('light');
+});
+
+/* ---------- Экраны ---------- */
+function show(html) {
+  const ov = document.getElementById('ov');
+  ov.style.display = html ? 'block' : 'none';
+  if (html) ov.innerHTML = html;
+}
+function menu() {
+  show(`<h1>Башня</h1>
+    <p>Лучшая волна: <b>${save.best}</b> · Очки: <b>${save.pts}</b></p>
+    <button class="big" onclick="newGame()">Играть</button>
+    <button class="big" style="background:var(--line);color:var(--ink)" onclick="tree()">Древо навыков</button>
+    <p style="color:var(--mute)">Нажми на кнопку мини-башни внизу, затем на поле вокруг главной башни, чтобы поставить её.</p>`);
+}
+function tree() {
+  const list = SKILLS.map((s, i) => ({s, i})).sort((a, b) => a.i - b.i);
+  show(`<h1>Древо навыков</h1><p>Очки: <b>${save.pts}</b></p>` + list.map(({s}) => {
+    const l = lv(s.id), cost = s.c * (l + 1), maxed = l >= s.max;
+    const locked = s.req && !lv(s.req), reqName = s.req && SKILLS.find(x => x.id === s.req).n;
+    return `<div class="card ${locked ? 'lock' : ''}" style="margin-left:${depth(s) * 14}px">
+      <div><b>${s.n}</b> ${l}/${s.max}<small>${locked ? 'Сначала: ' + reqName : s.d}</small></div>
+      <button ${locked || maxed || save.pts < cost ? 'disabled' : ''} onclick="buy('${s.id}')">${maxed ? 'Макс' : cost}</button></div>`;
+  }).join('') + `<button class="big" style="background:var(--line);color:var(--ink)" onclick="menu()">Назад</button>`);
+}
+function buy(id) {
+  const s = SKILLS.find(x => x.id === id), l = lv(id), cost = s.c * (l + 1);
+  if (l >= s.max || save.pts < cost || (s.req && !lv(s.req))) return;
+  save.pts -= cost; save.lv[id] = l + 1; persist(); tree();
+  tg?.HapticFeedback?.impactOccurred('medium');
+}
+
+load(v => { if (v && v.lv) save = v; menu(); requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
