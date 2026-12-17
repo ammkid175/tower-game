@@ -128,8 +128,8 @@ const mul = id => 1 + .15 * lv(id);
 function shoot(src, e, dmg, m) {
   g.pr.push({x: src.x, y: src.y, e, dmg, m, tx: e.x, ty: e.y,
              a: Math.atan2(e.y - src.y, e.x - src.x),
-             sp: 420 + (m && m.rng > 200 ? 280 : 0),   // снайперская пуля быстрее
-             col: m ? m.col : '#e3b04b', r: m && m.splash ? 5 : 3});
+             sp: 260 + (m && m.rng > 200 ? 200 : 0),   // снайперская пуля быстрее
+             col: m ? m.col : '#e3b04b', r: m && m.splash ? 8 : 5});
 }
 /* Урон наносится, когда пуля долетела */
 function hit(p) {
@@ -233,7 +233,7 @@ function draw() {
     // пули со следом
     for (const p of g.pr) {
       ctx.strokeStyle = p.col + '88'; ctx.lineWidth = p.r; ctx.beginPath();
-      ctx.moveTo(p.x - Math.cos(p.a) * 10, p.y - Math.sin(p.a) * 10); ctx.lineTo(p.x, p.y); ctx.stroke();
+      ctx.moveTo(p.x - Math.cos(p.a) * 24, p.y - Math.sin(p.a) * 24); ctx.lineTo(p.x, p.y); ctx.stroke();
       ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
     }
   }
@@ -288,7 +288,8 @@ function menu() {
     <p>Лучшая волна: <b>${save.best}</b> · Очки: <b>${save.pts}</b></p>
     <button class="big" onclick="newGame()">Играть</button>
     <button class="big" style="background:var(--line);color:var(--ink)" onclick="tree()">Древо навыков</button>
-    <p style="color:var(--mute)">Нажми на кнопку мини-башни внизу, затем на поле вокруг главной башни, чтобы поставить её.</p>`);
+        <p style="color:var(--mute)">Нажми на кнопку мини-башни внизу, затем на поле вокруг главной башни, чтобы поставить её.</p>
+        <p style="color:var(--mute)">Версия 2</p>`);
 }
 function tree() {
   const list = SKILLS.map((s, i) => ({s, i})).sort((a, b) => a.i - b.i);
